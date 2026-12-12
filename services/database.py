@@ -10,8 +10,12 @@ logger = logging.getLogger(__name__)
 DB_HOST = os.environ.get("MANUFACTURER_DB_HOST", "localhost")
 DB_PORT = os.environ.get("MANUFACTURER_DB_PORT", "5432")
 DB_NAME = os.environ.get("MANUFACTURER_DB_DB", "facecrime")
-DB_USER = os.environ.get("MANUFACTURER_DB_USER", "facecrimeuser")
-DB_PASSWORD = os.environ.get("MANUFACTURER_DB_PASSWORD", "facecrimepass")
+DB_USER = os.environ.get("MANUFACTURER_DB_USER")
+DB_PASSWORD = os.environ.get("MANUFACTURER_DB_PASSWORD")
+if not DB_USER or not DB_PASSWORD:
+    raise RuntimeError(
+        "MANUFACTURER_DB_USER and MANUFACTURER_DB_PASSWORD must be set in the environment."
+    )
 
 conn_str = (
     f"host={DB_HOST} port={DB_PORT} dbname={DB_NAME} "

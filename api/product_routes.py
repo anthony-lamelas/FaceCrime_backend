@@ -1,4 +1,6 @@
+import hmac
 import logging
+import os
 from fastapi import APIRouter, HTTPException, Request
 from api.embedding import process_embedding
 from services.database import find_similar_image, insert_image_and_metadata
@@ -6,6 +8,18 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Accepted image encodings for /submission (base64 / data URLs only; no remote URLs or text)
+ALLOWED_IMAGE_PREFIXES = ("data:image", "/9j/", "R0lGOD")
+EMBEDDING_DIM = 768
+
+
+def require_admin_token(request: Request):
+    """Reject the request unless it carries the admin token from ADMIN_TOKEN."""
+    expected = os.environ.get("ADMIN_TOKEN")
+    provided = request.headers.get("X-Admin-Token", "")
+    if not expected or not hmac.compare_digest(provided.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
 @router.post("/submission")
 async def submission(request: Request):
@@ -20,9 +34,14 @@ async def submission(request: Request):
         if 'image' not in data:
             logger.error("Missing 'image' field in request")
             raise HTTPException(status_code=400, detail="Missing 'image' field in request")
+
+        image = data['image']
+        if not isinstance(image, str) or not image.startswith(ALLOWED_IMAGE_PREFIXES):
+            logger.error("Unsupported 'image' format in request")
+            raise HTTPException(status_code=400, detail="'image' must be a base64-encoded image")
         
         # Generate embedding from the image
-        user_input_embedding = process_embedding(data['image'])
+        user_input_embedding = process_embedding(image)
         if not user_input_embedding:
             logger.error("Failed to generate embedding for the input image")
             raise HTTPException(status_code=400, detail="Failed to process image")
@@ -56,9 +75,11 @@ async def submission(request: Request):
 
         return response_json
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"An error occurred while processing image: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Internal Server Error")
 
 
 @router.post("/add-image")
@@ -66,7 +87,9 @@ async def add_image(request: Request):
     """
     Endpoint to insert a new image + metadata directly from the frontend.
     This is optional if you prefer the offline 'seed_data.py' approach.
+    Requires the X-Admin-Token header to match the ADMIN_TOKEN env var.
     """
+    require_admin_token(request)
     try:
         data = await request.json()
 
@@ -91,6 +114,17 @@ async def add_image(request: Request):
                     status_code=400, 
                     detail=f"Missing '{field}' in request payload"
                 )
+
+        embedding = data["embedding"]
+        if (
+            not isinstance(embedding, list)
+            or len(embedding) != EMBEDDING_DIM
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in embedding)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"'embedding' must be a list of {EMBEDDING_DIM} numbers"
+            )
         
         # Insert into DB (filename is PK)
         insert_image_and_metadata(
@@ -109,6 +143,8 @@ async def add_image(request: Request):
         
         return {"id": data["filename"], "message": "Image + metadata added successfully"}
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"Error adding image to database: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to add image: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to add image")
